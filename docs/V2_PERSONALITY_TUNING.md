@@ -174,6 +174,7 @@ production mode. Physical Serial behavior still needs device observation.
 | Complete exposed V2 state | `d?`: core, reaction, mood, scores, inactivity, sound mode, recent context, autonomous range/schedule |
 | Recent interaction / timing | `i?` / `t?`; `d?` includes range even when scheduling is disabled |
 | Sound mode | `q?` inspect, `qn` Normal, `qq` Quiet |
+| Face frame cost | `f?` average/worst ms since the last query vs the 33 ms budget |
 | Choose sound audition variant | `v1`, `v2`, `v3`; `vr` mood-weighted Random (default) |
 | Inspect sound selection / weights | `s?` last production/Random selection; `sw` all family weights for current mood |
 | Direct reaction showcase | `1` Happy, `2` Curious, `3` Annoyed, `4` Startled, `5` Suspicious, `6` Confused, `7` Daydreaming, `0` Normal |
@@ -320,6 +321,15 @@ Tap/Hold so input feel is assessed too.
 - Is the mood iris tint noticeable but subtle under real room light?
 - Do idle look-arounds now glide instead of snapping? Is the double blink rare
   enough to feel natural?
+- Frame rate: idle for a minute, then run `f?`. Average and worst frame time
+  should sit well under the 33 ms budget; if the worst exceeds it, raise
+  `FACE_FRAME_INTERVAL_MS` in `Config.h` back toward 50.
+- Gaze darts: does the small overshoot read as lively, or as wobbly? Do the
+  one-pixel micro-saccades look alive or twitchy?
+- Do the lids following the gaze and the whole-eye drift make looks feel more
+  natural, and does any expression look off-centre because of the drift?
+- Blinks: do the fast-close/slow-open blinks look natural, and is the blink on
+  big look-arounds too frequent?
 - Falling asleep: does the droop, brief resist, and nod read as dozing off, and
   is 1.8 s the right length? Is the sleeping backlight breathing soothing or
   distracting?

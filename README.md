@@ -186,8 +186,23 @@ adds up to 200 ms and up to 15% size at random, so repeats are not identical.
 Idle blinks occasionally come as a quick double blink.
 
 All idle easing (lids, pupils, backlight) is time-based, so motion looks the same
-whatever the main loop rate. Blinks are layered on top unsmoothed and still close
-fully.
+whatever the main loop rate. The face redraws at about **30 fps**.
+
+Eye movement is modelled on real eyes:
+
+- **Gaze** moves on a slightly underdamped spring: a quick dart that overshoots
+  by about a pixel and settles, rather than a slow glide.
+- While resting on one spot, pupils make tiny one-pixel **micro-saccades**
+  every 0.6–2.2 s so the gaze never looks frozen.
+- The **upper lid follows the gaze**: it lowers when Buddy looks down and lifts a
+  little when Buddy looks up.
+- **Whole eyes** drift about a third of the gaze distance (up to 8 px), lagging
+  slightly, like a small head turn. Both eyes share the shift, so asymmetric
+  looks such as Confused keep their shape.
+- **Blinks** close fast and reopen more slowly, and a big look-around brings a
+  blink about 40% of the time. Closing lids meet smoothly into the closed line.
+- Mood sets **pupil size**, and it carries into reactions: Engaged pupils are a
+  little larger, Grumpy ones smaller.
 
 ### Mood-aware sounds
 
@@ -336,6 +351,7 @@ spellings:
 | `t?` | Autonomous timing telemetry; background scheduling is disabled in diagnostics. |
 | `a1`–`a8`, `a?` | Direct silent autonomous showcase and help (mapping below). |
 | `q?`, `qn`, `qq` | Inspect sound mode, set Normal, set Quiet. |
+| `f?` | Face frame cost since the last `f?`: frame count, average and worst ms, and the 33 ms budget. |
 | `s?`, `sw` | Last production/Random sound selection; all family weights for current mood. |
 | `v1`, `v2`, `v3`, `vr` | Exact sound variant 1/2/3 or mood-weighted Random for subsequent numbered auditions. |
 | `0`–`7` | Direct reaction showcase (mapping below). |
@@ -371,7 +387,8 @@ SoundSensor filtering, mood state/lifecycle, cross-interaction memory, weighted
 autonomy and timing, mood-aware sound selection, Quiet audio policy, V2
 command parsing and event simulation, and renderer expressions/interpolation,
 entry/exit, micro-motion, lifecycle, and rollover behavior. Further renderer tests
-cover mood rest poses and moments, frame-rate-independent easing, double blinks,
+cover mood rest poses and moments, frame-rate-independent easing, spring gaze,
+micro-saccades, lids following gaze, whole-eye shift, asymmetric blinks, double blinks,
 mood-scaled reaction variation, iris tint, falling asleep, the breathing
 backlight and the wake stretch, plus petting and Settings persistence.
 

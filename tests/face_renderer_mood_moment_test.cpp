@@ -39,6 +39,8 @@ void reset(uint32_t now, BuddyMood mood) {
   hasRenderedEyes = blinkActive = false;
   lidAmount = lidEased = 0;
   pupilX = pupilY = pupilTargetX = pupilTargetY = 0;
+  pupilVX = pupilVY = gazeTargetX = gazeTargetY = 0;
+  nextMicroSaccadeAt = now + 60000;
   faceMood = shownMood = momentMood = mood;
   restPose = moodRestPose(mood);
   idleSettledAt = now - 10000;

@@ -73,7 +73,12 @@ int main() {
   static_assert(HAPPY_BOUNCE_PX <= 3 && CURIOUS_SHIFT_PX <= 6 && CONFUSED_DIVERGE_PX <= 4);
   static_assert(ANNOYED_TOP_TIGHTEN <= 0.08f && ANNOYED_BOTTOM_TIGHTEN <= 0.03f);
   static_assert(STARTLED_PUPIL_GROWTH_PX <= 2);
-  static_assert(EYE_REGION_W == 80 && EYE_REGION_H == 117);
+  static_assert(EYE_REGION_W == 96 && EYE_REGION_H == 128 && EYE_REGION_Y == 54);
+  // Regions leave room for whole-eye shifts and never overlap each other or the Z effect.
+  static_assert(EYE_REGION_W >= eyeW + 2 * int(EYE_SHIFT_MAX_X));
+  static_assert(leftEyeX + EYE_REGION_W / 2 < rightEyeX - EYE_REGION_W / 2);
+  static_assert(EYE_REGION_Y >= 31 + EFFECT_REGION_H);
+  static_assert(FACE_FRAME_INTERVAL_MS == 33);
   static_assert(EFFECT_REGION_W == 12 && EFFECT_REGION_H == 22);
   static_assert(REACTION_DURATION_MS == 1800 && REACTION_ENTER_TRANSITION_MS == 180 && REACTION_EXIT_TRANSITION_MS == 220);
   // Real diagnostics -> engine -> renderer replacement matrix, including Hold policy.
@@ -89,8 +94,8 @@ int main() {
     assert(activeExpression == pair.target && getBuddyReaction() == BuddyReaction::Generic);
     equalParams(entryFromLeft, left); equalParams(entryFromRight, right);
     equalParams(visualExpressionParams(2001, BuddyReaction::Generic, true), left);
-    frame(2049); equalParams(renderedLeft, left); // No redraw/Normal flash before 50 ms.
-    frame(2050); assert(lastFrameAt == 2050);
+    frame(1999 + FACE_FRAME_INTERVAL_MS); equalParams(renderedLeft, left); // No redraw/Normal flash early.
+    frame(2000 + FACE_FRAME_INTERVAL_MS); assert(lastFrameAt == 2000 + FACE_FRAME_INTERVAL_MS);
   }
   for (const char* text : {"1", "2", "3", "4", "6"}) {
     reset(1000); command(text, 1000);

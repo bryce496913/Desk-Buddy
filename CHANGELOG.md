@@ -31,6 +31,11 @@ date or previous formal v1.0.0 release is asserted here.
 - Subtle mood iris tint that glides with mood moments.
 - Occasional double blinks while idle.
 - Quiet Mode is saved to flash and restored after a reboot.
+- Lifelike eye motion: spring-based gaze darts with a small overshoot, one-pixel
+  micro-saccades while resting, upper lids that follow the gaze, whole eyes that
+  drift toward the gaze, blinks on big look-arounds, and mood pupil size that
+  carries into reactions.
+- `f?` diagnostics report face frame cost against the frame budget.
 - Mood-aware weighting of the existing reaction-sound variants.
 - Quiet Mode: visual personality remains active while production reaction chirps
   are suppressed; system cues remain, and mode persists through sleep/wake.
@@ -54,6 +59,11 @@ date or previous formal v1.0.0 release is asserted here.
   separate purr sequence outside the variant families.
 - Lid, pupil, and backlight easing is time-based instead of a fixed fraction per
   loop pass, so motion no longer depends on the main loop rate.
+- The face redraws at about 30 fps instead of 20, into larger eye regions
+  (96x128) that leave room for whole-eye motion.
+- Blinks close fast and reopen more slowly, ambient pupil positions round to the
+  nearest pixel instead of truncating, and closing lids meet smoothly into the
+  closed line instead of popping to it.
 - Public documentation describes the V2 behavior and production UF2 installation.
 
 ### Preserved

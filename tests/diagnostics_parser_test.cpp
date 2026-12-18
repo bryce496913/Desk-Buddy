@@ -98,6 +98,7 @@ int main() {
   assert(Serial.output.find("mg: Grumpy") != std::string::npos);
   assert(Serial.output.find("ms: Sleepy") != std::string::npos);
   assert(Serial.output.find("i?: Recent interaction") != std::string::npos);
+  assert(Serial.output.find("f?: Face frame cost") != std::string::npos);
   Serial.clearOutput();
 
   // The first character only changes parser state; it never waits or triggers.
@@ -349,6 +350,18 @@ int main() {
   assert(lastTelemetryAt == 302 && interactionReadAt == 302 && timingReadAt == 302);
   Serial.clearOutput(); sendCommand("dxd?");
   assert(Serial.output.find("DIAG: Invalid state command (use d?)\nDIAG STATE\n") == 0);
+
+  // Face frame cost: average and worst since the last query, against the budget.
+  Serial.clearOutput(); sendCommand("f?");
+  assert(Serial.output == "DIAG: Frames = 0 | Budget ms = 33\n");
+  recordDiagnosticFrameTime(6000);
+  recordDiagnosticFrameTime(9000);
+  Serial.clearOutput(); sendCommand("f?");
+  assert(Serial.output == "DIAG: Frames = 2 | Avg ms = 7.5 | Max ms = 9 | Budget ms = 33\n");
+  Serial.clearOutput(); sendCommand("f?");
+  assert(Serial.output == "DIAG: Frames = 0 | Budget ms = 33\n");
+  Serial.clearOutput(); sendCommand("fx");
+  assert(Serial.output == "DIAG: Invalid frame command (use f?)\n");
   return 0;
 }
 

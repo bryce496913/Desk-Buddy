@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <utility>
 using std::max;
 template <typename T> T constrain(T value, T low, T high) {
   return std::clamp(value, low, high);
@@ -30,6 +31,8 @@ void reset(uint32_t now, BuddyMood mood = BuddyMood::Calm) {
   hasRenderedEyes = blinkActive = false;
   lidAmount = lidEased = 0;
   pupilX = pupilY = pupilTargetX = pupilTargetY = 0;
+  pupilVX = pupilVY = gazeTargetX = gazeTargetY = 0;
+  nextMicroSaccadeAt = now + 60000;
   faceMood = shownMood = momentMood = mood;
   restPose = moodRestPose(mood);
   activeExpression = FaceExpression::Normal;
@@ -60,33 +63,45 @@ void checkDrawable(const EyeExpressionParams& p) {
 
 int main() {
   // 1. Easing is frame-rate independent: 1 ms and 25 ms steps land together.
-  float coarsePupil = 0, finePupil = 0, coarseLight = 0, fineLight = 0;
+  // Awake gaze is a spring: a quick dart that overshoots about a pixel, then settles.
+  float coarsePupil = 0, finePupil = 0, coarseLight = 0, fineLight = 0, finePeak = 0;
   for (uint32_t step : {1u, 25u}) {
     reset(1000);
     pupilTargetX = 16;
     backlightTarget = 40;
-    for (uint32_t now = 1000 + step; now <= 1300; now += step) idle(now);
+    for (uint32_t now = 1000 + step; now <= 1300; now += step) {
+      idle(now);
+      if (step == 1) {
+        finePeak = std::max(finePeak, pupilX);
+        if (now == 1100) assert(pupilX > 14);  // Most of the way within 100 ms.
+      }
+    }
     (step == 1 ? finePupil : coarsePupil) = pupilX;
     (step == 1 ? fineLight : coarseLight) = backlightLevel;
   }
-  near(finePupil, coarsePupil, 0.01f);
-  near(finePupil, 16.0f * (1.0f - expf(-300.0f / PUPIL_IDLE_TAU_MS)), 0.01f);
+  near(finePupil, coarsePupil, 0.15f);
+  near(finePupil, 16.0f, 0.5f);
+  assert(finePeak > 16.5f && finePeak < 17.6f);
   near(fineLight, coarseLight, 0.1f);
   assert(fineLight > 40 && fineLight < 255);  // Dims gradually, not instantly.
-  // A first update or a long stall snaps rather than overshooting.
+  // A first update or a long stall settles rather than blowing up.
   reset(2000);
   pupilTargetX = 10;
   idle(2000 + 5000);
-  near(pupilX, 10.0f * (1.0f - expf(-float(MAX_EASE_STEP_MS) / PUPIL_IDLE_TAU_MS)), 0.01f);
+  near(pupilX, 10.0f, 0.05f);
+  near(pupilVX, 0.0f, 1.0f);
 
-  // Blinks are layered unsmoothed, so a blink still fully closes at its peak.
+  // Blinks are layered unsmoothed: they close fast, fully, and reopen more slowly.
   reset(3000);
   nextBlinkAt = 3000;
   idle(3000);
   assert(blinkActive && blinkDuration == 140 && !doubleBlinkQueued);
   assert(nextBlinkAt == 3000 + 140 + 1800);
-  idle(3070);
+  idle(3049);
   near(lidAmount, 1.0f, 0.001f);
+  assert(blinkCurve(0.35f - 0.15f) < blinkCurve(0.35f + 0.15f));
+  near(blinkCurve(0.0f), 0.0f);
+  near(blinkCurve(1.0f), 0.0f);
 
   // 6c. Occasional double blink: a quick second blink, then the normal cadence.
   reset(4000);
@@ -235,4 +250,102 @@ int main() {
   idle(30000);
   startFaceReaction(30400, FaceExpression::Happy);
   assert(!wakeStretchActive);
+
+  // Phase 1: ambient pupils round to the nearest pixel instead of truncating.
+  reset(40000);
+  pupilX = 2.6f; pupilY = -2.6f;
+  auto rounded = visualExpressionParams(40000, BuddyReaction::Idle, true);
+  assert(rounded.pupilBiasX == 3 && rounded.pupilBiasY == -3);
+  // Upper lid follows idle gaze: down lowers it, up lifts it, rest pose untouched.
+  lidAmount = 0.3f;
+  pupilX = 0;
+  pupilY = LID_FOLLOW_RANGE_PX;
+  near(visualExpressionParams(40000, BuddyReaction::Idle, true).topLid, 0.3f + LID_FOLLOW_DOWN);
+  pupilY = -2.0f * LID_FOLLOW_RANGE_PX;  // Clamped to a full look up.
+  near(visualExpressionParams(40000, BuddyReaction::Idle, true).topLid, 0.3f - LID_FOLLOW_UP);
+  assert(visualExpressionParams(40000, BuddyReaction::Idle, true).bottomLid == 0.3f);
+  pupilY = 0;
+  near(visualExpressionParams(40000, BuddyReaction::Idle, true).topLid, 0.3f);
+
+  // Closing has no pop: a nearly shut eye still draws, fully shut draws the
+  // lash line exactly where the lids meet.
+  EyeExpressionParams nearlyShut{0.97f, 0.97f, 18, 8, 0, 0, false, false};
+  eyeCanvas.circleCount = 0;
+  drawEye(eyeCanvas, 48, 64, eyeW, eyeH, nearlyShut);
+  assert(eyeCanvas.circleCount >= 2);
+  EyeExpressionParams shut{1.0f, 1.0f, 18, 8, 0, 0, false, false};
+  eyeCanvas.circleCount = 0;
+  drawEye(eyeCanvas, 48, 64, eyeW, eyeH, shut);
+  assert(eyeCanvas.circleCount == 0);
+
+  // Phase 2: micro-saccades jitter one pixel around the current gaze.
+  reset(41000);
+  gazeTargetX = 5; gazeTargetY = 3;
+  nextMicroSaccadeAt = 41000;
+  idle(41000);
+  assert(pupilTargetX == 4 && pupilTargetY == 2 && nextMicroSaccadeAt == 41600);
+  reset(41000);
+  randomHigh = true;
+  gazeTargetX = 5; gazeTargetY = 3;
+  nextMicroSaccadeAt = 41000;
+  idle(41000);
+  assert(pupilTargetX == 6 && pupilTargetY == 4 && nextMicroSaccadeAt == 41000 + 2199);
+  // ...but never during a scripted mood moment.
+  reset(41000);
+  nextMicroSaccadeAt = 41000;
+  setFaceMood(BuddyMood::Engaged);
+  idle(41000);
+  assert(moodMomentActive && pupilTargetX == 0 && pupilTargetY == 0);
+
+  // A big look-around sometimes brings a blink; small ones never do.
+  reset(42000);
+  randomHigh = true;
+  nextLookAt = 42000;
+  idle(42000);
+  assert(gazeTargetX == 16 && gazeTargetY == 12 && blinkActive && blinkDuration == 219);
+  assert(nextBlinkAt == 42000 + 219 + 4199);
+  reset(42000);
+  nextLookAt = 42000;  // Low tickets: a 26 px look with the blink roll failing.
+  idle(42000);
+  assert(gazeTargetX == -16 && !blinkActive);
+  reset(42000);
+  randomHigh = true;
+  pupilX = 10; pupilY = 8;  // Already near the 16, 12 target: no blink.
+  nextLookAt = 42000;
+  idle(42000);
+  assert(!blinkActive);
+
+  // Whole eyes drift toward the shared gaze and lag slightly behind it.
+  reset(43000);
+  hasEyeShift = false;
+  eyeShiftX = eyeShiftY = 0;
+  pupilX = 16; pupilY = -10;
+  renderFrame(43000, BuddyCoreState::Awake, BuddyReaction::Idle);
+  near(eyeShiftX, EYE_GAZE_FOLLOW * 16, 0.01f);
+  near(eyeShiftY, EYE_GAZE_FOLLOW * -10, 0.01f);
+  pupilX = -16; pupilY = 0;
+  renderFrame(43033, BuddyCoreState::Awake, BuddyReaction::Idle);
+  // One 33 ms frame covers about 38% of the swing: moving, not yet arrived.
+  near(eyeShiftX, EYE_GAZE_FOLLOW * 16 * (1.0f - 2.0f * (1.0f - expf(-33.0f / EYE_SHIFT_TAU_MS))), 0.01f);
+  renderFrame(44033, BuddyCoreState::Awake, BuddyReaction::Idle);
+  near(eyeShiftX, -EYE_GAZE_FOLLOW * 16, 0.01f);
+  assert(std::fabs(eyeShiftX) <= EYE_SHIFT_MAX_X && std::fabs(eyeShiftY) <= EYE_SHIFT_MAX_Y);
+  // Diverging pupils (Confused) share one shift, so the divergence survives.
+  reset(45000);
+  startFaceReaction(45000, FaceExpression::Confused);
+  renderFrame(46000, BuddyCoreState::Awake, BuddyReaction::Generic);
+  near(eyeShiftX, EYE_GAZE_FOLLOW * 0.5f * (renderedLeft.pupilBiasX + renderedRight.pupilBiasX), 0.01f);
+
+  // Mood pupil size (arousal) carries into reactions: Engaged dilates, Grumpy constricts.
+  for (const auto& [mood, delta] : {std::pair{BuddyMood::Calm, 0}, std::pair{BuddyMood::Engaged, 1},
+                                    std::pair{BuddyMood::Grumpy, -1}}) {
+    reset(47000, mood);
+    startFaceReaction(47000, FaceExpression::Curious);
+    // Present through the end of the entry blend and after it, with no pop.
+    assert(visualExpressionParams(47000 + REACTION_ENTER_TRANSITION_MS, BuddyReaction::Generic, true)
+               .pupilRadius == expressionParams(FaceExpression::Curious, true, 47180).pupilRadius + delta);
+    reactionEntryTransitionActive = false;
+    assert(visualExpressionParams(47500, BuddyReaction::Generic, true).pupilRadius ==
+           expressionParams(FaceExpression::Curious, true, 47500).pupilRadius + delta);
+  }
 }
