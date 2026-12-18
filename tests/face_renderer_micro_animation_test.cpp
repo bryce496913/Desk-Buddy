@@ -87,7 +87,9 @@ int main() {
   pupilX = 12; pupilY = -7;
   const auto idle = visualExpressionParams(1000, BuddyReaction::Idle, true);
   equalParams(visualExpressionParams(2400, BuddyReaction::Idle, true), idle);
-  assert(idle.topLid == 0.37f && idle.pupilBiasX == 12 && idle.pupilBiasY == -7);
+  // Looking 7 px up lifts the upper lid slightly above the 0.37 lid.
+  near(idle.topLid, 0.37f - LID_FOLLOW_UP * 7.0f / LID_FOLLOW_RANGE_PX);
+  assert(idle.bottomLid == 0.37f && idle.pupilBiasX == 12 && idle.pupilBiasY == -7);
   renderFrame(1000, BuddyCoreState::Awake, BuddyReaction::Idle);
   startFaceReaction(1000, FaceExpression::SleepyDrift);
   equalParams(visualExpressionParams(1090, BuddyReaction::Generic, true),

@@ -38,7 +38,9 @@ int main() {
   const auto source = renderedLeft;
   startFaceReaction(100, FaceExpression::Startled);
   equalParams(visualExpressionParams(100, BuddyReaction::Generic, true), source);
-  assert(source.topLid == 0.6f && source.pupilBiasX == 12 && source.pupilBiasY == 7);
+  // Looking 7 px down lowers the upper lid a little past the 0.6 drowsy lid.
+  assert(std::fabs(source.topLid - (0.6f + LID_FOLLOW_DOWN * 7.0f / LID_FOLLOW_RANGE_PX)) < 0.00001f);
+  assert(source.bottomLid == 0.6f && source.pupilBiasX == 12 && source.pupilBiasY == 7);
   const auto halfway = visualExpressionParams(190, BuddyReaction::Generic, true);
   assert(halfway.topLid > 0 && halfway.topLid < source.topLid);
   assert(halfway.irisRadius == 18 && halfway.pupilRadius == 6);

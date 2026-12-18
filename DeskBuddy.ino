@@ -71,7 +71,14 @@ void loop() {
 
   updateBehaviorEngine(now);
   setFaceMood(getBuddyMood());
+#if DESK_BUDDY_DIAGNOSTICS
+  const uint32_t frameStartUs = micros();
+  if (updateFaceRenderer(now, getBuddyCoreState(), getBuddyReaction())) {
+    recordDiagnosticFrameTime(micros() - frameStartUs);
+  }
+#else
   updateFaceRenderer(now, getBuddyCoreState(), getBuddyReaction());
+#endif
   updateSoundEngine(now, getBuddyReaction());
   saveSoundModeIfChanged(getBuddySoundMode());
 }

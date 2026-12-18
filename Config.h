@@ -22,8 +22,11 @@ static_assert(SOUND_SENSOR_ACTIVE_LEVEL == LOW, "VKLSVAN trigger must be active 
 
 constexpr int SCREEN_W = 280;
 constexpr int SCREEN_H = 240;
-constexpr int EYE_REGION_W = 80;
-constexpr int EYE_REGION_H = 117;
-constexpr int EYE_REGION_Y = 56;
+// Room around each 78x96 eye for whole-eye gaze shifts; stays clear of the Z effect.
+constexpr int EYE_REGION_W = 96;
+constexpr int EYE_REGION_H = 128;
+constexpr int EYE_REGION_Y = 54;
+// Face redraw cadence (about 30 fps). Diagnostics `f?` reports the real frame cost.
+constexpr uint32_t FACE_FRAME_INTERVAL_MS = 33;
 constexpr int EFFECT_REGION_W = 12;
 constexpr int EFFECT_REGION_H = 22;

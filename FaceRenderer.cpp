@@ -93,7 +93,6 @@ int backlightTarget = 255;
 // Easing is time-based so motion feels the same whatever the loop rate.
 // Each tau is the time to close about 63% of the remaining gap.
 constexpr float LID_EASE_TAU_MS = 45.0f;
-constexpr float PUPIL_IDLE_TAU_MS = 110.0f;
 constexpr float PUPIL_REACTION_TAU_MS = 40.0f;
 constexpr float PUPIL_SLEEP_TAU_MS = 400.0f;
 constexpr float BACKLIGHT_TAU_MS = 350.0f;
@@ -125,6 +124,36 @@ bool doubleBlinkQueued = false;
 constexpr uint32_t PETTED_SWAY_PERIOD_MS = 2400;
 constexpr int PETTED_SWAY_PX = 3;
 constexpr float PETTED_BREATH_LID = 0.04f;
+// Blinks close fast (accelerating) and reopen more slowly (decelerating).
+constexpr float BLINK_CLOSE_FRACTION = 0.35f;
+// Awake gaze is a slightly underdamped spring: quick darts that overshoot
+// about a pixel and settle. Integrated in small fixed steps for stability.
+constexpr float GAZE_SPRING_HZ = 4.0f;
+constexpr float GAZE_SPRING_DAMPING = 0.65f;
+constexpr uint32_t SPRING_STEP_MS = 2;
+float pupilVX = 0.0f;
+float pupilVY = 0.0f;
+// Where Buddy is looking; micro-saccades jitter around it by a pixel.
+float gazeTargetX = 0.0f;
+float gazeTargetY = 0.0f;
+constexpr int MICRO_SACCADE_PX = 1;
+uint32_t nextMicroSaccadeAt = 0;
+// Large look-arounds sometimes come with a blink, as people do.
+constexpr float LOOK_BLINK_DISTANCE_PX = 14.0f;
+constexpr long LOOK_BLINK_PERCENT = 40;
+// Upper lid follows idle gaze: lower when looking down, lifted when looking up.
+constexpr float LID_FOLLOW_DOWN = 0.18f;
+constexpr float LID_FOLLOW_UP = 0.10f;
+constexpr float LID_FOLLOW_RANGE_PX = 12.0f;
+// Whole eyes drift toward the gaze, like a slight head turn, lagging a little.
+constexpr float EYE_GAZE_FOLLOW = 0.35f;
+constexpr float EYE_SHIFT_TAU_MS = 70.0f;
+constexpr float EYE_SHIFT_MAX_X = 8.0f;
+constexpr float EYE_SHIFT_MAX_Y = 8.0f;
+float eyeShiftX = 0.0f;
+float eyeShiftY = 0.0f;
+uint32_t lastEyeShiftAt = 0;
+bool hasEyeShift = false;
 
 float easeToward(float current, float target, uint32_t dtMs, float tauMs) {
   return lerpf(current, target, 1.0f - expf(-float(dtMs) / tauMs));
@@ -133,6 +162,28 @@ float easeToward(float current, float target, uint32_t dtMs, float tauMs) {
 void scheduleNextBlink(uint32_t now) { nextBlinkAt = now + random(1800, 4200); }
 void scheduleNextLook(uint32_t now) { nextLookAt = now + random(600, 1600); }
 void scheduleNextDrowsy(uint32_t now) { nextDrowsyAt = now + random(7000, 14000); }
+void scheduleNextMicroSaccade(uint32_t now) { nextMicroSaccadeAt = now + random(600, 2200); }
+
+float blinkCurve(float progress) {
+  if (progress < BLINK_CLOSE_FRACTION) {
+    const float t = progress / BLINK_CLOSE_FRACTION;
+    return t * t;
+  }
+  const float t = 1.0f - (progress - BLINK_CLOSE_FRACTION) / (1.0f - BLINK_CLOSE_FRACTION);
+  return t * t;
+}
+
+// Semi-implicit Euler in <= SPRING_STEP_MS steps, so any loop rate behaves alike.
+void springToward(float &position, float &velocity, float target, uint32_t dtMs) {
+  if (dtMs == 0) return;
+  const float omega = 6.2831853f * GAZE_SPRING_HZ;
+  const uint32_t steps = (dtMs + SPRING_STEP_MS - 1) / SPRING_STEP_MS;
+  const float h = float(dtMs) / float(steps) / 1000.0f;
+  for (uint32_t i = 0; i < steps; ++i) {
+    velocity += (omega * omega * (target - position) - 2.0f * GAZE_SPRING_DAMPING * omega * velocity) * h;
+    position += velocity * h;
+  }
+}
 
 uint16_t backgroundColorAt(int y) {
   float t = float(y) / float(SCREEN_H - 1);
@@ -252,7 +303,7 @@ bool snapMoodOnNextUpdate = false;
 MoodRestPose moodRestPose(BuddyMood mood) {
   switch (mood) {
     // Engaged warms toward teal, Grumpy cools to slate, Sleepy desaturates.
-    case BuddyMood::Engaged: return {0.0f, 0.06f, 1.0f, 0.0f, 0.0f, -3.0f, 30.0f, 25.0f, -20.0f};
+    case BuddyMood::Engaged: return {0.0f, 0.06f, 1.0f, 1.0f, 0.0f, -3.0f, 30.0f, 25.0f, -20.0f};
     case BuddyMood::Grumpy: return {0.20f, 0.06f, 0.0f, -1.0f, 0.0f, 2.0f, 20.0f, -35.0f, -70.0f};
     case BuddyMood::Sleepy: return {0.30f, 0.08f, -1.0f, 0.0f, 0.0f, 4.0f, 25.0f, -15.0f, -60.0f};
     case BuddyMood::Calm:
@@ -482,14 +533,22 @@ EyeExpressionParams visualExpressionParams(uint32_t now, BuddyReaction reaction,
   EyeExpressionParams target = expressionParams(
       reaction == BuddyReaction::Generic ? activeExpression : FaceExpression::Normal,
       isLeftEye, now);
+  if (reaction == BuddyReaction::Generic) {
+    // Mood pupil size (arousal) carries into reactions, entry blend included.
+    target.pupilRadius = max(1, target.pupilRadius + int(lroundf(currentRestPose(now).pupilDelta)));
+  }
   if (reaction == BuddyReaction::Generic && reactionEntryTransitionActive) {
     const float progress = smoothstep01(float(static_cast<uint32_t>(now - reactionEntryStartedAt)) /
                                        REACTION_ENTER_TRANSITION_MS);
     return interpolateExpressionParams(isLeftEye ? entryFromLeft : entryFromRight, target, progress);
   }
   if (reaction != BuddyReaction::Generic) {
-    target.pupilBiasX = int(clampf(pupilX + target.pupilBiasX, -17, 17));
-    target.pupilBiasY = int(clampf(pupilY + target.pupilBiasY, -24, 24));
+    target.pupilBiasX = int(lroundf(clampf(pupilX + target.pupilBiasX, -17, 17)));
+    target.pupilBiasY = int(lroundf(clampf(pupilY + target.pupilBiasY, -24, 24)));
+    // Only ambient gaze moves the lid, so the mood rest pose itself is unchanged.
+    const float look = clampf(pupilY / LID_FOLLOW_RANGE_PX, -1.0f, 1.0f);
+    target.topLid = clampf(target.topLid + (look > 0.0f ? LID_FOLLOW_DOWN : LID_FOLLOW_UP) * look,
+                           0.0f, 1.0f);
   }
   return target;
 }
@@ -498,9 +557,13 @@ void drawEye(GFXcanvas16 &target, int cx, int cy, int w, int h,
              const EyeExpressionParams &params) {
   int x = cx - (w / 2);
   int y = cy - (h / 2);
-  if (params.topLid > 0.93f && params.bottomLid > 0.93f) {
-    target.fillRoundRect(x + 10, cy - 2, w - 20, 5, 2, COL_EYE_LINE);
-    target.drawFastHLine(cx - 18, cy + 5, 36, COL_HILITE);
+  int topCover = int((h / 2.0f) * params.topLid);
+  int bottomCover = int((h / 2.0f) * params.bottomLid);
+  if (topCover + bottomCover >= h - 1) {
+    // Closed: the lash line sits where the lids met, so closing never jumps.
+    const int meetY = y + (topCover < h - 1 ? topCover : h - 1);
+    target.fillRoundRect(x + 10, meetY - 2, w - 20, 5, 2, COL_EYE_LINE);
+    target.drawFastHLine(cx - 18, meetY + 5, 36, COL_HILITE);
     return;
   }
   target.fillRoundRect(x, y, w, h, eyeCorner, COL_EYE_WHITE);
@@ -515,8 +578,6 @@ void drawEye(GFXcanvas16 &target, int cx, int cy, int w, int h,
   target.fillCircle(px - 5, py - 5, 4, COL_HILITE);
   target.fillCircle(px + 6, py + 6, 2, COL_HILITE);
   target.drawFastHLine(x + 16, y + h - 12, w - 32, COL_HILITE);
-  int topCover = int((h / 2.0f) * params.topLid);
-  int bottomCover = int((h / 2.0f) * params.bottomLid);
   if (topCover > 0) {
     target.fillRoundRect(x - 1, y - 1, w + 2, topCover + 4, eyeCorner, COL_BG_TOP);
     target.drawFastHLine(x + 10, y + topCover, w - 20, COL_EYE_LINE);
@@ -530,12 +591,14 @@ void drawEye(GFXcanvas16 &target, int cx, int cy, int w, int h,
 void renderEyeRegion(int screenCenterX, int screenCenterY, int sparkCenterX,
                      const EyeExpressionParams &params) {
   int screenX = screenCenterX - (EYE_REGION_W / 2);
+  const int shiftX = int(lroundf(eyeShiftX));
+  const int shiftY = int(lroundf(eyeShiftY));
   fillBackgroundRegion(eyeCanvas, EYE_REGION_Y, EYE_REGION_W, EYE_REGION_H);
-  drawEye(eyeCanvas, EYE_REGION_W / 2, screenCenterY - EYE_REGION_Y,
+  drawEye(eyeCanvas, EYE_REGION_W / 2 + shiftX, screenCenterY + shiftY - EYE_REGION_Y,
           eyeW, eyeH, params);
   if (params.showSpark)
-    drawSpark(eyeCanvas, sparkCenterX - screenX,
-              screenCenterY - 56 - EYE_REGION_Y, 5, COL_IRIS_REACT);
+    drawSpark(eyeCanvas, sparkCenterX + shiftX - screenX,
+              max(6, screenCenterY + shiftY - 56 - EYE_REGION_Y), 5, COL_IRIS_REACT);
   tft.drawRGBBitmap(screenX, EYE_REGION_Y, eyeCanvas.getBuffer(), EYE_REGION_W, EYE_REGION_H);
 }
 void renderSleepZ(uint32_t now, BuddyCoreState coreState) {
@@ -586,13 +649,25 @@ int sleepNodOffsetPx(uint32_t now) {
 }
 
 void renderFrame(uint32_t now, BuddyCoreState coreState, BuddyReaction reaction) {
-  int bobY = coreState == BuddyCoreState::Sleeping
-      ? int(sinf(now * 0.0022f) * 3.0f) : int(sinf(now * 0.0045f) * 1.5f);
+  int bobY = int(lroundf(coreState == BuddyCoreState::Sleeping
+      ? sinf(now * 0.0022f) * 3.0f : sinf(now * 0.0045f) * 1.5f));
   int y = eyeY + bobY + sleepNodOffsetPx(now);
   currentIrisColor = moodIrisColor(now);
   renderedLeft = visualExpressionParams(now, reaction, true);
   renderedRight = visualExpressionParams(now, reaction, false);
   hasRenderedEyes = true;
+  // Both eyes shift together toward the shared gaze, so asymmetric
+  // expressions such as Confused keep their pupils' divergence.
+  const float shiftTargetX = clampf(EYE_GAZE_FOLLOW * 0.5f *
+      float(renderedLeft.pupilBiasX + renderedRight.pupilBiasX), -EYE_SHIFT_MAX_X, EYE_SHIFT_MAX_X);
+  const float shiftTargetY = clampf(EYE_GAZE_FOLLOW * 0.5f *
+      float(renderedLeft.pupilBiasY + renderedRight.pupilBiasY), -EYE_SHIFT_MAX_Y, EYE_SHIFT_MAX_Y);
+  const uint32_t sinceShift = static_cast<uint32_t>(now - lastEyeShiftAt);
+  const uint32_t shiftDt = !hasEyeShift || sinceShift > MAX_EASE_STEP_MS ? MAX_EASE_STEP_MS : sinceShift;
+  hasEyeShift = true;
+  lastEyeShiftAt = now;
+  eyeShiftX = easeToward(eyeShiftX, shiftTargetX, shiftDt, EYE_SHIFT_TAU_MS);
+  eyeShiftY = easeToward(eyeShiftY, shiftTargetY, shiftDt, EYE_SHIFT_TAU_MS);
   renderEyeRegion(leftEyeX, y, leftEyeX - 34, renderedLeft);
   renderEyeRegion(rightEyeX, y, rightEyeX + 34, renderedRight);
   renderSleepZ(now, coreState);
@@ -622,6 +697,7 @@ void beginFaceRenderer() {
 void scheduleFaceBehavior(uint32_t now) {
   doubleBlinkQueued = false;
   scheduleNextBlink(now); scheduleNextLook(now); scheduleNextDrowsy(now);
+  scheduleNextMicroSaccade(now);
 }
 void startFaceReaction(uint32_t now, FaceExpression expression) {
   entryFromLeft = hasRenderedEyes ? renderedLeft : visualExpressionParams(now, BuddyReaction::Idle, true);
@@ -643,6 +719,8 @@ void startFaceReaction(uint32_t now, FaceExpression expression) {
   pupilY = 0;
   pupilTargetX = 0;
   pupilTargetY = 0;
+  pupilVX = pupilVY = 0;
+  gazeTargetX = gazeTargetY = 0;
   drowsyUntil = 0;
   settleMoodMoment(now);
   wakeStretchActive = false;
@@ -660,6 +738,8 @@ void finishFaceReaction(uint32_t now) {
   drowsyUntil = now;
   lidAmount = lidEased = 0;
   pupilX = pupilY = pupilTargetX = pupilTargetY = 0;
+  pupilVX = pupilVY = 0;
+  gazeTargetX = gazeTargetY = 0;
   exitToLeft = expressionParams(FaceExpression::Normal, true, now);
   exitToRight = expressionParams(FaceExpression::Normal, false, now);
   reactionExitStartedAt = now;
@@ -696,7 +776,7 @@ void wakeFace(uint32_t now) {
   scheduleFaceBehavior(now);
 }
 void setFaceMood(BuddyMood mood) { faceMood = mood; }
-void updateFaceRenderer(uint32_t now, BuddyCoreState coreState, BuddyReaction reaction) {
+bool updateFaceRenderer(uint32_t now, BuddyCoreState coreState, BuddyReaction reaction) {
   const uint32_t sinceUpdate = static_cast<uint32_t>(now - lastUpdateAt);
   const uint32_t dt = !hasUpdated || sinceUpdate > MAX_EASE_STEP_MS ? MAX_EASE_STEP_MS : sinceUpdate;
   hasUpdated = true;
@@ -709,6 +789,8 @@ void updateFaceRenderer(uint32_t now, BuddyCoreState coreState, BuddyReaction re
     lidAmount = lidEased = 0;
     pupilX = pupilTargetX = 0;
     pupilY = pupilTargetY = 0;
+    pupilVX = pupilVY = 0;
+    gazeTargetX = gazeTargetY = 0;
     idleSettledAt = now;
     scheduleFaceBehavior(now);
   }
@@ -750,6 +832,7 @@ void updateFaceRenderer(uint32_t now, BuddyCoreState coreState, BuddyReaction re
     // Center and open the eyes so the gesture reads cleanly.
     drowsyUntil = now;
     pupilTargetX = pupilTargetY = 0;
+    gazeTargetX = gazeTargetY = 0;
   }
   // Scripted idle moments own the eyes; ambient micro-actions wait for them.
   const bool idleFree = coreState == BuddyCoreState::Awake && reaction == BuddyReaction::Idle &&
@@ -774,7 +857,7 @@ void updateFaceRenderer(uint32_t now, BuddyCoreState coreState, BuddyReaction re
   if (blinkActive) {
     float p = float(now - blinkStart) / float(blinkDuration);
     if (p >= 1.0f) blinkActive = false;
-    else blinkAmt = sinf(p * 3.1415926f);
+    else blinkAmt = blinkCurve(p);
   }
   float sleepyAmt = 0.0f;
   if (idleFree && !timeReached(now, drowsyUntil))
@@ -808,18 +891,42 @@ void updateFaceRenderer(uint32_t now, BuddyCoreState coreState, BuddyReaction re
   } else if (coreState == BuddyCoreState::Sleeping) {
     pupilTargetX = 0; pupilTargetY = 10;
   } else if (idleFree && timeReached(now, nextLookAt)) {
-    pupilTargetX = random(-16, 17);
-    pupilTargetY = random(-10, 13);
-    if (!timeReached(now, drowsyUntil)) pupilTargetY = random(6, 14);
+    gazeTargetX = random(-16, 17);
+    gazeTargetY = random(-10, 13);
+    if (!timeReached(now, drowsyUntil)) gazeTargetY = random(6, 14);
+    if (!blinkActive &&
+        fabsf(gazeTargetX - pupilX) + fabsf(gazeTargetY - pupilY) > LOOK_BLINK_DISTANCE_PX &&
+        random(100) >= 100 - LOOK_BLINK_PERCENT) {
+      blinkActive = true;
+      blinkStart = now;
+      blinkDuration = random(140, 220);
+      scheduleNextBlink(now + blinkDuration);
+    }
+    pupilTargetX = gazeTargetX;
+    pupilTargetY = gazeTargetY;
     scheduleNextLook(now);
+    scheduleNextMicroSaccade(now);
+  } else if (idleFree && timeReached(now, nextMicroSaccadeAt)) {
+    // Tiny fixational jitter keeps a resting gaze from looking frozen.
+    pupilTargetX = gazeTargetX + random(-MICRO_SACCADE_PX, MICRO_SACCADE_PX + 1);
+    pupilTargetY = gazeTargetY + random(-MICRO_SACCADE_PX, MICRO_SACCADE_PX + 1);
+    scheduleNextMicroSaccade(now);
   }
-  const float pupilTau = reaction == BuddyReaction::Generic ? PUPIL_REACTION_TAU_MS
-      : coreState == BuddyCoreState::Sleeping ? PUPIL_SLEEP_TAU_MS : PUPIL_IDLE_TAU_MS;
-  pupilX = easeToward(pupilX, pupilTargetX, dt, pupilTau);
-  pupilY = easeToward(pupilY, pupilTargetY, dt, pupilTau);
+  if (coreState == BuddyCoreState::Awake && reaction != BuddyReaction::Generic) {
+    springToward(pupilX, pupilVX, pupilTargetX, dt);
+    springToward(pupilY, pupilVY, pupilTargetY, dt);
+  } else {
+    const float pupilTau = reaction == BuddyReaction::Generic ? PUPIL_REACTION_TAU_MS
+                                                              : PUPIL_SLEEP_TAU_MS;
+    pupilX = easeToward(pupilX, pupilTargetX, dt, pupilTau);
+    pupilY = easeToward(pupilY, pupilTargetY, dt, pupilTau);
+    pupilVX = pupilVY = 0;
+  }
   updateBacklight(dt);
-  if (now - lastFrameAt >= 50) {
+  if (now - lastFrameAt >= FACE_FRAME_INTERVAL_MS) {
     lastFrameAt = now;
     renderFrame(now, coreState, reaction);
+    return true;
   }
+  return false;
 }

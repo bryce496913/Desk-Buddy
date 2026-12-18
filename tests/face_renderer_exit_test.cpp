@@ -110,8 +110,8 @@ int main() {
   lastFrameAt = 5000;
   renderFrame(5000, BuddyCoreState::Awake, BuddyReaction::Idle);
   startFaceReaction(5000, FaceExpression::Happy);
-  updateFaceRenderer(5049, BuddyCoreState::Awake, BuddyReaction::Generic);
+  assert(!updateFaceRenderer(5000 + FACE_FRAME_INTERVAL_MS - 1, BuddyCoreState::Awake, BuddyReaction::Generic));
   assert(lastFrameAt == 5000);
-  updateFaceRenderer(5050, BuddyCoreState::Awake, BuddyReaction::Generic);
-  assert(lastFrameAt == 5050);
+  assert(updateFaceRenderer(5000 + FACE_FRAME_INTERVAL_MS, BuddyCoreState::Awake, BuddyReaction::Generic));
+  assert(lastFrameAt == 5000 + FACE_FRAME_INTERVAL_MS);
 }

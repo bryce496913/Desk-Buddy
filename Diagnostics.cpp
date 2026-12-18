@@ -16,6 +16,21 @@ bool soundSelectorPending = false;
 bool quietSelectorPending = false;
 bool eventSelectorPending = false;
 bool stateSelectorPending = false;
+bool frameSelectorPending = false;
+uint32_t frameCount = 0;
+uint64_t frameTotalUs = 0;  // Wide enough for hours between queries.
+uint32_t frameMaxUs = 0;
+
+void printFrameTelemetry() {
+  Serial.print("DIAG: Frames = "); Serial.print(frameCount);
+  if (frameCount > 0) {
+    Serial.print(" | Avg ms = "); Serial.print(float(frameTotalUs / frameCount) / 1000.0f);
+    Serial.print(" | Max ms = "); Serial.print(frameMaxUs / 1000.0f);
+  }
+  Serial.print(" | Budget ms = "); Serial.println(FACE_FRAME_INTERVAL_MS);
+  // Each query starts a fresh window.
+  frameCount = frameTotalUs = frameMaxUs = 0;
+}
 const char* const autonomousNames[] = {
     "Curious", "Daydreaming", "SideGlance", "Bored", "SuspiciousGlance",
     "AnnoyedSquint", "SleepyDrift", "ExcitedScanning"};
@@ -192,6 +207,7 @@ void printDiagnosticHelp() {
   Serial.println("i?: Recent interaction type, age, and validity");
   Serial.println("t?: Autonomous timing (background scheduling disabled in diagnostics)");
   Serial.println("q?: Sound mode | qn: Normal | qq: Quiet");
+  Serial.println("f?: Face frame cost since the last f? (avg/max ms vs budget)");
   Serial.println();
   Serial.println("Production event simulation:");
   printEventHelp();
@@ -227,11 +243,24 @@ const char* reactionName(DiagnosticReaction reaction) {
 
 void beginDiagnostics() { printDiagnosticHelp(); }
 
+void recordDiagnosticFrameTime(uint32_t elapsedUs) {
+  ++frameCount;
+  frameTotalUs += elapsedUs;
+  if (elapsedUs > frameMaxUs) frameMaxUs = elapsedUs;
+}
+
 void updateDiagnostics(uint32_t now) {
   if (Serial.available() <= 0) return;
 
   const char command = static_cast<char>(Serial.read());
   if (command == '\r' || command == '\n' || command == ' ') return;
+
+  if (frameSelectorPending) {
+    frameSelectorPending = false;
+    if (command == '?') printFrameTelemetry();
+    else Serial.println("DIAG: Invalid frame command (use f?)");
+    return;
+  }
 
   if (stateSelectorPending) {
     stateSelectorPending = false;
@@ -375,6 +404,10 @@ void updateDiagnostics(uint32_t now) {
   }
   if (command == 'd' || command == 'D') {
     stateSelectorPending = true;
+    return;
+  }
+  if (command == 'f' || command == 'F') {
+    frameSelectorPending = true;
     return;
   }
   if (command == 'e' || command == 'E') {
